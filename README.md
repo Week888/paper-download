@@ -20,6 +20,8 @@ uestc-paper-download/
   PI.md              Pi
   skills/uestc-paper-download/
     SKILL.md
+    browser.json          generated at install; not committed
+    scripts/browsers.py
     scripts/download_oa.py
     scripts/uestc_webvpn_download.py
     scripts/uestc_webvpn_ieee.py
@@ -34,6 +36,7 @@ uestc-paper-download/
 chmod +x install.sh uninstall.sh
 ./install.sh
 # optional: ./install.sh --link --playwright
+# rescan browsers later: ./install.sh --configure
 ```
 
 **Windows**
@@ -42,6 +45,8 @@ chmod +x install.sh uninstall.sh
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 # optional:
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Link -Playwright
+# rescan browsers later:
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Configure
 ```
 
 Default targets (created if missing):
@@ -59,7 +64,10 @@ Useful flags (same on `install.py` / `install.sh`; PowerShell uses `-Targets`, `
 - `--targets grok,claude,codex,pi`
 - `--project` also writes `./.claude/skills/...` etc. in the current directory
 - `--link` symlink to this folder (falls back to copy if the OS forbids symlinks)
-- `--playwright` install Playwright + Chromium
+- `--playwright` install Playwright + Chromium, then freeze the browser path
+- `--configure` rescan browsers and rewrite `browser.json` (no re-copy)
+
+Install writes `browser.json` with the chosen Chromium/Chrome/Edge path. Later downloads use that path and do not scan. If the browser moved or launch fails, the helper rescans once and rewrites the file. You can also run `--configure` yourself.
 
 Uninstall:
 

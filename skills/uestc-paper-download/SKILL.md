@@ -86,13 +86,13 @@ Then go back to the database homepage and search. Never keep requesting a bad pa
 - Click `a[data-track-action="download pdf"]` for the article PDF.
 - Skip ESM / MOESM / MediaObjects (supplements).
 
-**Browser (do not hardcode a path)**
+**Browser (`browser.json` next to this file)**
 
-- `scripts/browsers.py` scans this machine and prints `BROWSER_SCAN` / `BROWSER_PICK` / `BROWSER_TRY`.
-- Order: `PAPER_CHROME` if set → Playwright Chromium → Playwright bundled → Edge → Chrome → Chromium → Brave.
-- Use a dedicated profile `~/.uestc-webvpn-chrome` (override with `PAPER_PROFILE`). Do not attach to the user’s daily browser profile.
+- Install writes the browser executable path. Later runs use that path only — no scan.
+- If the file is missing, the path is gone, or launch fails: rescan once, rewrite `browser.json`, retry.
+- Manual rescan: `python install.py --configure` or `python scripts/browsers.py --write-config`.
+- One-off override: `PAPER_CHROME`. Profile: `~/.uestc-webvpn-chrome` (`PAPER_PROFILE`).
 - Firefox / Safari cannot drive this helper.
-- If Playwright is missing: `uv run --with playwright python -m playwright install chromium` then rerun the helper.
 
 ## OA helper
 

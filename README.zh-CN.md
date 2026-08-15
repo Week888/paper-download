@@ -16,12 +16,15 @@
 ```bash
 chmod +x install.sh uninstall.sh
 ./install.sh
+# 以后换浏览器或换机器：./install.sh --configure
 ```
 
 **Windows**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
+# 以后换浏览器或换机器：
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Configure
 ```
 
 默认会安装到：
@@ -41,5 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - `/uestc-paper-download`
 - 直接给 DOI、arXiv 号，或「下载这些论文 / 下这篇」
 - 「用 WebVPN 下 IEEE / Elsevier / Springer」
+
+安装时把浏览器路径写入 `browser.json`。以后下载直接用这份路径，不再探测。若浏览器挪了位置或启动失败，会自动重扫一次并改写配置；也可以手动 `--configure`。
 
 智能体先跑 `download_oa.py`。只有付费墙才会打开 WebVPN，你登录一次，然后它自己点对应资料库按钮。

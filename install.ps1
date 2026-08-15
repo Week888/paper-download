@@ -5,6 +5,7 @@ param(
     [switch]$Link,
     [switch]$Project,
     [switch]$Playwright,
+    [switch]$Configure,
     [switch]$Uninstall,
     [string]$Targets = ""
 )
@@ -18,6 +19,7 @@ $argv = @()
 if ($Link) { $argv += "--link" }
 if ($Project) { $argv += "--project" }
 if ($Playwright) { $argv += "--playwright" }
+if ($Configure) { $argv += "--configure" }
 if ($Uninstall) { $argv += "--uninstall" }
 if ($Targets) { $argv += "--targets"; $argv += $Targets }
 # also pass leftover --flags from raw invocation

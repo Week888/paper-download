@@ -13,10 +13,13 @@ Priority when launching WebVPN:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
 from pathlib import Path
+
+CONFIG_NAME = "browser.json"
 
 Kind = str  # playwright | edge | chrome | chromium | brave | env | other
 
@@ -225,6 +228,107 @@ def fallbacks_after(picked: Path | None, found: list[tuple[Kind, Path]]) -> list
     return out
 
 
-if __name__ == "__main__":
+def skill_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def config_path(root: Path | None = None) -> Path:
+    return (root or skill_root()) / CONFIG_NAME
+
+
+def write_config(root: Path | None = None) -> Path:
+    """Scan once (install / --configure) and freeze the result."""
+    root = root or skill_root()
     found = log_scan()
-    pick_chromium(found)
+    picked = pick_chromium(found)
+    kind = "bundled"
+    if os.environ.get("PAPER_CHROME") and picked is not None:
+        kind = "env"
+    elif picked is not None:
+        for label, path in found:
+            if path == picked:
+                kind = label
+                break
+    fallbacks = [str(p) for p in fallbacks_after(picked, found) if p is not None]
+    data = {
+        "browser": str(picked) if picked else None,
+        "kind": kind,
+        "fallbacks": fallbacks,
+        "profile": None,
+    }
+    path = config_path(root)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"BROWSER_CONFIG {path}", flush=True)
+    return path
+
+
+def read_configured_browser(root: Path | None = None) -> tuple[bool, Path | None, str]:
+    """Return (usable, executable_or_None, reason). Does not scan.
+
+    usable True + executable None means Playwright bundled Chromium.
+    """
+    env = os.environ.get("PAPER_CHROME")
+    if env:
+        p = _ok(Path(env))
+        if not p:
+            return False, None, f"PAPER_CHROME not found: {env}"
+        return True, p, "env"
+
+    path = config_path(root)
+    if not path.is_file():
+        return False, None, "missing browser.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return False, None, f"invalid browser.json: {exc}"
+
+    raw = data.get("browser")
+    if not raw:
+        return True, None, "bundled"
+    picked = _ok(Path(raw))
+    if picked is None:
+        return False, None, f"stale browser path: {raw}"
+    return True, picked, str(data.get("kind") or "config")
+
+
+def ensure_configured_browser(root: Path | None = None) -> Path | None:
+    """Use browser.json if the path still exists; otherwise rescan and rewrite."""
+    root = root or skill_root()
+    ok, exe, why = read_configured_browser(root)
+    if ok:
+        print(f"BROWSER_CONFIG {why} {exe or '(playwright bundled)'}", flush=True)
+        return exe
+    print(f"BROWSER_RECONFIG {why}", flush=True)
+    write_config(root)
+    ok, exe, why = read_configured_browser(root)
+    if not ok:
+        raise SystemExit(f"browser reconfigure failed: {why}")
+    print(f"BROWSER_CONFIG {why} {exe or '(playwright bundled)'}", flush=True)
+    return exe
+
+
+def reconfigure_browser(root: Path | None = None) -> Path | None:
+    """Force a rescan after a launch error."""
+    root = root or skill_root()
+    print("BROWSER_RECONFIG launch failed; scanning again", flush=True)
+    write_config(root)
+    ok, exe, why = read_configured_browser(root)
+    if not ok:
+        raise SystemExit(f"browser reconfigure failed: {why}")
+    print(f"BROWSER_CONFIG {why} {exe or '(playwright bundled)'}", flush=True)
+    return exe
+
+
+def load_launch_plan(root: Path | None = None) -> tuple[Path | None, list[Path | None]]:
+    """Back-compat: configured executable plus bundled fallback only."""
+    exe = ensure_configured_browser(root)
+    fallbacks: list[Path | None] = [None] if exe is not None else []
+    return exe, fallbacks
+
+
+if __name__ == "__main__":
+    if "--write-config" in sys.argv:
+        write_config()
+    else:
+        print("usage: python browsers.py --write-config", flush=True)
+        raise SystemExit(2)

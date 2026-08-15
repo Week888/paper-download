@@ -124,15 +124,13 @@ def default_name(doi: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", doi).strip("_") + ".pdf"
 
 
-def resolve_chrome() -> tuple[Path | None, list]:
+def _browser_mod():
     scripts = Path(__file__).resolve().parent
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
-    from browsers import fallbacks_after, log_scan, pick_chromium
+    import browsers
 
-    found = log_scan()
-    picked = pick_chromium(found)
-    return picked, fallbacks_after(picked, found)
+    return browsers, scripts.parent
 
 
 def dump(page, tag: str) -> None:
@@ -478,11 +476,11 @@ def download_one(page, doi: str, dest: Path) -> bool:
 def launch_browser():
     from playwright.sync_api import sync_playwright
 
-    chrome, fallbacks = resolve_chrome()
+    browsers, root = _browser_mod()
+    exe = browsers.ensure_configured_browser(root)
     profile = Path(os.environ.get("PAPER_PROFILE") or DEFAULT_PROFILE)
     profile.mkdir(parents=True, exist_ok=True)
     print(f"PROFILE {profile}", flush=True)
-    p = sync_playwright().start()
     kwargs = {
         "user_data_dir": str(profile),
         "headless": False,
@@ -491,31 +489,37 @@ def launch_browser():
         "ignore_default_args": ["--enable-automation"],
         "args": ["--disable-blink-features=AutomationControlled", "--new-window"],
     }
-    tried: list[str] = []
-    last_exc: Exception | None = None
-    for exe in [chrome, *fallbacks]:
+
+    def open_one(pw, chosen: Path | None):
         launch_kw = dict(kwargs)
-        label = str(exe) if exe is not None else "(playwright bundled)"
-        if exe is not None:
-            launch_kw["executable_path"] = str(exe)
+        label = str(chosen) if chosen is not None else "(playwright bundled)"
+        if chosen is not None:
+            launch_kw["executable_path"] = str(chosen)
         print(f"BROWSER_TRY {label}", flush=True)
+        context = pw.chromium.launch_persistent_context(**launch_kw)
+        page = context.pages[0] if context.pages else context.new_page()
+        print(f"BROWSER_OK {label}", flush=True)
+        return context, page
+
+    p = sync_playwright().start()
+    try:
+        context, page = open_one(p, exe)
+        return p, context, page
+    except Exception as exc:
+        print(f"BROWSER_FAIL {exc}", flush=True)
+        p.stop()
+        exe = browsers.reconfigure_browser(root)
+        p = sync_playwright().start()
         try:
-            context = p.chromium.launch_persistent_context(**launch_kw)
-            page = context.pages[0] if context.pages else context.new_page()
-            print(f"BROWSER_OK {label}", flush=True)
+            context, page = open_one(p, exe)
             return p, context, page
-        except Exception as exc:
-            last_exc = exc
-            tried.append(f"{label}: {exc}")
-            print(f"BROWSER_FAIL {label} {exc}", flush=True)
-    p.stop()
-    detail = "; ".join(tried) or "no chromium-family browser found"
-    raise SystemExit(
-        "No usable Chromium/Chrome/Edge. "
-        "Install one, or run: uv run --with playwright python -m playwright install chromium. "
-        f"Tried: {detail}"
-        + (f" last={last_exc}" if last_exc else "")
-    )
+        except Exception as exc2:
+            p.stop()
+            raise SystemExit(
+                "No usable Chromium/Chrome/Edge. "
+                "Install one, or run: python -m playwright install chromium. "
+                f"last={exc2}"
+            ) from exc2
 
 
 def main() -> int:

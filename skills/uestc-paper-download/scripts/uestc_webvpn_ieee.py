@@ -30,15 +30,13 @@ IEEE_VPN = f"https://webvpn.uestc.edu.cn/https/{IEEE_HOST_TOKEN}"
 DEFAULT_PROFILE = Path.home() / ".uestc-webvpn-chrome"
 
 
-def resolve_chrome() -> tuple:
+def _browser_mod():
     scripts = Path(__file__).resolve().parent
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
-    from browsers import fallbacks_after, log_scan, pick_chromium
+    import browsers
 
-    found = log_scan()
-    picked = pick_chromium(found)
-    return picked, fallbacks_after(picked, found)
+    return browsers, scripts.parent
 
 
 def ieee_url(path: str) -> str:
@@ -286,7 +284,8 @@ def main() -> int:
             filename += ".pdf"
         jobs.append((arnumber, out_dir / filename))
 
-    chrome, fallbacks = resolve_chrome()
+    browsers, root = _browser_mod()
+    exe = browsers.ensure_configured_browser(root)
     profile = Path(os.environ.get("PAPER_PROFILE") or DEFAULT_PROFILE)
     print(f"PROFILE {profile}", flush=True)
 
@@ -305,29 +304,31 @@ def main() -> int:
         ],
     }
 
+    def open_one(pw, chosen: Path | None):
+        kw = dict(launch_kwargs)
+        label = str(chosen) if chosen is not None else "(playwright bundled)"
+        if chosen is not None:
+            kw["executable_path"] = str(chosen)
+        print(f"BROWSER_TRY {label}", flush=True)
+        ctx = pw.chromium.launch_persistent_context(**kw)
+        print(f"BROWSER_OK {label}", flush=True)
+        return ctx
+
     results = []
     with sync_playwright() as p:
-        context = None
-        last_exc = None
-        for exe in [chrome, *fallbacks]:
-            kw = dict(launch_kwargs)
-            label = str(exe) if exe is not None else "(playwright bundled)"
-            if exe is not None:
-                kw["executable_path"] = str(exe)
-            print(f"BROWSER_TRY {label}", flush=True)
+        try:
+            context = open_one(p, exe)
+        except Exception as exc:
+            print(f"BROWSER_FAIL {exc}", flush=True)
+            exe = browsers.reconfigure_browser(root)
             try:
-                context = p.chromium.launch_persistent_context(**kw)
-                print(f"BROWSER_OK {label}", flush=True)
-                break
-            except Exception as exc:
-                last_exc = exc
-                print(f"BROWSER_FAIL {label} {exc}", flush=True)
-        if context is None:
-            raise SystemExit(
-                "No usable Chromium/Chrome/Edge. "
-                "Install one, or run: python -m playwright install chromium. "
-                f"last={last_exc}"
-            )
+                context = open_one(p, exe)
+            except Exception as exc2:
+                raise SystemExit(
+                    "No usable Chromium/Chrome/Edge. "
+                    "Install one, or run: python -m playwright install chromium. "
+                    f"last={exc2}"
+                ) from exc2
         page = context.pages[0] if context.pages else context.new_page()
         page.goto(WEBVPN_HOME, wait_until="domcontentloaded", timeout=60000)
         wait_for_login(context, page, args.timeout)
