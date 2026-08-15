@@ -1,0 +1,4 @@
+# Runtime: Python 3.10+
+# OA download needs only the stdlib.
+# Campus WebVPN IEEE helper needs Playwright + Chromium.
+playwright>=1.40
