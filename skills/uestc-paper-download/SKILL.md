@@ -86,12 +86,13 @@ Then go back to the database homepage and search. Never keep requesting a bad pa
 - Click `a[data-track-action="download pdf"]` for the article PDF.
 - Skip ESM / MOESM / MediaObjects (supplements).
 
-**Playwright profile**
+**Browser (do not hardcode a path)**
 
-- Use `~/.uestc-webvpn-chrome` and Playwright Chromium, not the user’s daily Chrome.
-- Windows extras: `~/AppData/Local/ms-playwright/chromium-*/chrome-win64/chrome.exe`
-- Ubuntu extras: `~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome`, `/usr/bin/chromium`, `/usr/bin/google-chrome`
-- `uv run --with playwright python ...` if Playwright is missing.
+- `scripts/browsers.py` scans this machine and prints `BROWSER_SCAN` / `BROWSER_PICK` / `BROWSER_TRY`.
+- Order: `PAPER_CHROME` if set → Playwright Chromium → Playwright bundled → Edge → Chrome → Chromium → Brave.
+- Use a dedicated profile `~/.uestc-webvpn-chrome` (override with `PAPER_PROFILE`). Do not attach to the user’s daily browser profile.
+- Firefox / Safari cannot drive this helper.
+- If Playwright is missing: `uv run --with playwright python -m playwright install chromium` then rerun the helper.
 
 ## OA helper
 

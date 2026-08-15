@@ -124,32 +124,15 @@ def default_name(doi: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", doi).strip("_") + ".pdf"
 
 
-def resolve_chrome() -> Path | None:
-    env = os.environ.get("PAPER_CHROME")
-    if env:
-        p = Path(env)
-        if p.is_file():
-            return p
-        raise SystemExit(f"PAPER_CHROME not found: {env}")
-    extras: list[Path] = []
-    ms_win = Path.home() / r"AppData\Local\ms-playwright"
-    ms_unix = Path.home() / ".cache" / "ms-playwright"
-    if ms_win.is_dir():
-        extras.extend(ms_win.glob("chromium-*/chrome-win64/chrome.exe"))
-    if ms_unix.is_dir():
-        extras.extend(ms_unix.glob("chromium-*/chrome-linux64/chrome"))
-        extras.extend(ms_unix.glob("chromium-*/chrome-linux/chrome"))
-    extras.extend(
-        [
-            Path("/usr/bin/google-chrome"),
-            Path("/usr/bin/chromium"),
-            Path("/usr/bin/chromium-browser"),
-        ]
-    )
-    for p in extras:
-        if p.is_file() and "ms-playwright" in str(p).replace("\\", "/"):
-            return p
-    return None
+def resolve_chrome() -> tuple[Path | None, list]:
+    scripts = Path(__file__).resolve().parent
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from browsers import fallbacks_after, log_scan, pick_chromium
+
+    found = log_scan()
+    picked = pick_chromium(found)
+    return picked, fallbacks_after(picked, found)
 
 
 def dump(page, tag: str) -> None:
@@ -495,10 +478,9 @@ def download_one(page, doi: str, dest: Path) -> bool:
 def launch_browser():
     from playwright.sync_api import sync_playwright
 
-    chrome = resolve_chrome()
+    chrome, fallbacks = resolve_chrome()
     profile = Path(os.environ.get("PAPER_PROFILE") or DEFAULT_PROFILE)
     profile.mkdir(parents=True, exist_ok=True)
-    print(f"CHROME {chrome or '(playwright bundled)'}", flush=True)
     print(f"PROFILE {profile}", flush=True)
     p = sync_playwright().start()
     kwargs = {
@@ -509,11 +491,31 @@ def launch_browser():
         "ignore_default_args": ["--enable-automation"],
         "args": ["--disable-blink-features=AutomationControlled", "--new-window"],
     }
-    if chrome is not None:
-        kwargs["executable_path"] = str(chrome)
-    context = p.chromium.launch_persistent_context(**kwargs)
-    page = context.pages[0] if context.pages else context.new_page()
-    return p, context, page
+    tried: list[str] = []
+    last_exc: Exception | None = None
+    for exe in [chrome, *fallbacks]:
+        launch_kw = dict(kwargs)
+        label = str(exe) if exe is not None else "(playwright bundled)"
+        if exe is not None:
+            launch_kw["executable_path"] = str(exe)
+        print(f"BROWSER_TRY {label}", flush=True)
+        try:
+            context = p.chromium.launch_persistent_context(**launch_kw)
+            page = context.pages[0] if context.pages else context.new_page()
+            print(f"BROWSER_OK {label}", flush=True)
+            return p, context, page
+        except Exception as exc:
+            last_exc = exc
+            tried.append(f"{label}: {exc}")
+            print(f"BROWSER_FAIL {label} {exc}", flush=True)
+    p.stop()
+    detail = "; ".join(tried) or "no chromium-family browser found"
+    raise SystemExit(
+        "No usable Chromium/Chrome/Edge. "
+        "Install one, or run: uv run --with playwright python -m playwright install chromium. "
+        f"Tried: {detail}"
+        + (f" last={last_exc}" if last_exc else "")
+    )
 
 
 def main() -> int:

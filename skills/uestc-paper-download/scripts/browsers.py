@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Discover Chromium-family browsers on this machine.
+
+Playwright can only drive Chromium/Chrome/Edge. Firefox and Safari are
+listed if present but never selected.
+
+Priority when launching WebVPN:
+  1. PAPER_CHROME (must exist)
+  2. Playwright-managed Chromium (dedicated, no singleton lock)
+  3. None → Playwright bundled Chromium from `playwright install`
+  4. Microsoft Edge, then Chrome, then Chromium, then Brave
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+Kind = str  # playwright | edge | chrome | chromium | brave | env | other
+
+
+def _ok(path: Path | None) -> Path | None:
+    if path is None:
+        return None
+    try:
+        p = path.expanduser()
+        if p.is_file():
+            return p.resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _which(name: str) -> Path | None:
+    found = shutil.which(name)
+    return _ok(Path(found)) if found else None
+
+
+def _win_app_path(exe: str) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    sub = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
+    flags = [0]
+    if hasattr(winreg, "KEY_WOW64_64KEY"):
+        flags.append(winreg.KEY_WOW64_64KEY)
+    if hasattr(winreg, "KEY_WOW64_32KEY"):
+        flags.append(winreg.KEY_WOW64_32KEY)
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for wow in flags:
+            try:
+                key = winreg.OpenKey(hive, sub, 0, winreg.KEY_READ | wow)
+                val, _ = winreg.QueryValueEx(key, None)
+                winreg.CloseKey(key)
+            except OSError:
+                continue
+            hit = _ok(Path(os.path.expandvars(val)))
+            if hit:
+                return hit
+    return None
+
+
+def _playwright_cache() -> list[Path]:
+    roots: list[Path] = []
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env and env != "0":
+        roots.append(Path(env))
+    home = Path.home()
+    roots.extend(
+        [
+            home / "AppData" / "Local" / "ms-playwright",
+            home / ".cache" / "ms-playwright",
+            home / "Library" / "Caches" / "ms-playwright",
+        ]
+    )
+    out: list[Path] = []
+    patterns = (
+        "chromium-*/chrome-win64/chrome.exe",
+        "chromium-*/chrome-win/chrome.exe",
+        "chromium_headless_shell-*/chrome-win64/chrome.exe",
+        "chromium-*/chrome-linux64/chrome",
+        "chromium-*/chrome-linux/chrome",
+        "chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        "chromium-*/chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
+    )
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pat in patterns:
+            for p in sorted(root.glob(pat), reverse=True):
+                hit = _ok(p)
+                if hit and hit not in seen:
+                    seen.add(hit)
+                    out.append(hit)
+    return out
+
+
+def _system_candidates() -> list[tuple[Kind, Path]]:
+    raw: list[tuple[Kind, str | Path]] = []
+    home = Path.home()
+
+    if sys.platform == "win32":
+        pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        pf86 = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+        raw.extend(
+            [
+                ("edge", pf / "Microsoft/Edge/Application/msedge.exe"),
+                ("edge", pf86 / "Microsoft/Edge/Application/msedge.exe"),
+                ("chrome", pf / "Google/Chrome/Application/chrome.exe"),
+                ("chrome", pf86 / "Google/Chrome/Application/chrome.exe"),
+                ("chrome", local / "Google/Chrome/Application/chrome.exe"),
+                ("chromium", local / "Chromium/Application/chrome.exe"),
+                ("brave", pf / "BraveSoftware/Brave-Browser/Application/brave.exe"),
+                ("brave", local / "BraveSoftware/Brave-Browser/Application/brave.exe"),
+            ]
+        )
+        for exe, kind in (
+            ("msedge.exe", "edge"),
+            ("chrome.exe", "chrome"),
+            ("brave.exe", "brave"),
+            ("chromium.exe", "chromium"),
+        ):
+            hit = _win_app_path(exe) or _which(exe)
+            if hit:
+                raw.append((kind, hit))
+    else:
+        raw.extend(
+            [
+                ("chrome", "/usr/bin/google-chrome"),
+                ("chrome", "/usr/bin/google-chrome-stable"),
+                ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                ("edge", "/usr/bin/microsoft-edge"),
+                ("edge", "/usr/bin/microsoft-edge-stable"),
+                ("edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                ("chromium", "/usr/bin/chromium"),
+                ("chromium", "/usr/bin/chromium-browser"),
+                ("chromium", "/snap/bin/chromium"),
+                ("chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"),
+                ("brave", "/usr/bin/brave-browser"),
+                ("brave", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ]
+        )
+        for name, kind in (
+            ("google-chrome", "chrome"),
+            ("google-chrome-stable", "chrome"),
+            ("microsoft-edge", "edge"),
+            ("chromium", "chromium"),
+            ("chromium-browser", "chromium"),
+            ("brave-browser", "brave"),
+        ):
+            hit = _which(name)
+            if hit:
+                raw.append((kind, hit))
+
+    seen: set[Path] = set()
+    out: list[tuple[Kind, Path]] = []
+    for kind, item in raw:
+        hit = _ok(Path(item) if not isinstance(item, Path) else item)
+        if hit and hit not in seen:
+            seen.add(hit)
+            out.append((kind, hit))
+    return out
+
+
+def scan_browsers() -> list[tuple[Kind, Path]]:
+    found: list[tuple[Kind, Path]] = []
+    for p in _playwright_cache():
+        found.append(("playwright", p))
+    found.extend(_system_candidates())
+    return found
+
+
+def pick_chromium(found: list[tuple[Kind, Path]] | None = None) -> Path | None:
+    """Return an executable, or None to use Playwright's bundled Chromium."""
+    env = os.environ.get("PAPER_CHROME")
+    if env:
+        p = _ok(Path(env))
+        if not p:
+            raise SystemExit(f"PAPER_CHROME not found: {env}")
+        print(f"BROWSER_PICK env {p}", flush=True)
+        return p
+
+    found = found if found is not None else scan_browsers()
+    for kind, path in found:
+        if kind == "playwright":
+            print(f"BROWSER_PICK playwright {path}", flush=True)
+            return path
+
+    # No cached Playwright build: omit executable_path so Playwright uses
+    # the copy from `python -m playwright install chromium`.
+    print("BROWSER_PICK playwright-bundled (no system executable pinned)", flush=True)
+    return None
+
+
+def log_scan(found: list[tuple[Kind, Path]] | None = None) -> list[tuple[Kind, Path]]:
+    found = found if found is not None else scan_browsers()
+    if not found:
+        print("BROWSER_SCAN none (will use Playwright bundled Chromium)", flush=True)
+        return found
+    for kind, path in found:
+        print(f"BROWSER_SCAN {kind} {path}", flush=True)
+    return found
+
+
+def fallbacks_after(picked: Path | None, found: list[tuple[Kind, Path]]) -> list[Path | None]:
+    """Later launch attempts if the first executable fails.
+
+    Always includes None (Playwright bundled Chromium) plus Edge/Chrome/etc.
+    """
+    order = ("edge", "chrome", "chromium", "brave")
+    out: list[Path | None] = []
+    if picked is not None:
+        out.append(None)
+    for want in order:
+        for kind, path in found:
+            if kind == want and path != picked and path not in out:
+                out.append(path)
+    return out
+
+
+if __name__ == "__main__":
+    found = log_scan()
+    pick_chromium(found)

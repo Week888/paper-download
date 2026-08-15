@@ -9,7 +9,7 @@ Flow:
   3. Fetch IEEE PDFs in the background with the same session (no clicks)
 
 Environment:
-  PAPER_CHROME   optional path to chrome.exe (avoid daily Chrome; it is often a singleton)
+  PAPER_CHROME   optional Chromium/Chrome/Edge executable (auto-detected if unset)
   PAPER_PROFILE  optional Chromium user-data dir (default: ~/.uestc-webvpn-chrome)
 """
 
@@ -30,42 +30,15 @@ IEEE_VPN = f"https://webvpn.uestc.edu.cn/https/{IEEE_HOST_TOKEN}"
 DEFAULT_PROFILE = Path.home() / ".uestc-webvpn-chrome"
 
 
-def resolve_chrome() -> Path | None:
-    """Return an explicit chrome.exe, or None to use Playwright's bundled Chromium."""
-    env = os.environ.get("PAPER_CHROME")
-    if env:
-        p = Path(env)
-        if p.is_file():
-            return p
-        raise SystemExit(f"PAPER_CHROME not found: {env}")
+def resolve_chrome() -> tuple:
+    scripts = Path(__file__).resolve().parent
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from browsers import fallbacks_after, log_scan, pick_chromium
 
-    extras: list[Path] = []
-    ms_win = Path.home() / r"AppData\Local\ms-playwright"
-    ms_unix = Path.home() / ".cache" / "ms-playwright"
-    if ms_win.is_dir():
-        extras.extend(ms_win.glob("chromium-*/chrome-win64/chrome.exe"))
-    if ms_unix.is_dir():
-        extras.extend(ms_unix.glob("chromium-*/chrome-linux64/chrome"))
-        extras.extend(ms_unix.glob("chromium-*/chrome-linux/chrome"))
-    extras.extend(
-        [
-            Path(r"D:\Chrome\App\chrome.exe"),
-            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-            Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe",
-            Path("/usr/bin/google-chrome"),
-            Path("/usr/bin/google-chrome-stable"),
-            Path("/usr/bin/chromium"),
-            Path("/usr/bin/chromium-browser"),
-            Path("/snap/bin/chromium"),
-        ]
-    )
-
-    # Prefer Playwright Chromium so we do not collide with the user's daily browser.
-    for p in extras:
-        if p.is_file() and "ms-playwright" in str(p).replace("\\", "/"):
-            return p
-    return None
+    found = log_scan()
+    picked = pick_chromium(found)
+    return picked, fallbacks_after(picked, found)
 
 
 def ieee_url(path: str) -> str:
@@ -313,9 +286,8 @@ def main() -> int:
             filename += ".pdf"
         jobs.append((arnumber, out_dir / filename))
 
-    chrome = resolve_chrome()
+    chrome, fallbacks = resolve_chrome()
     profile = Path(os.environ.get("PAPER_PROFILE") or DEFAULT_PROFILE)
-    print(f"CHROME {chrome or '(playwright bundled)'}", flush=True)
     print(f"PROFILE {profile}", flush=True)
 
     from playwright.sync_api import sync_playwright
@@ -332,12 +304,30 @@ def main() -> int:
             "--new-window",
         ],
     }
-    if chrome is not None:
-        launch_kwargs["executable_path"] = str(chrome)
 
     results = []
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(**launch_kwargs)
+        context = None
+        last_exc = None
+        for exe in [chrome, *fallbacks]:
+            kw = dict(launch_kwargs)
+            label = str(exe) if exe is not None else "(playwright bundled)"
+            if exe is not None:
+                kw["executable_path"] = str(exe)
+            print(f"BROWSER_TRY {label}", flush=True)
+            try:
+                context = p.chromium.launch_persistent_context(**kw)
+                print(f"BROWSER_OK {label}", flush=True)
+                break
+            except Exception as exc:
+                last_exc = exc
+                print(f"BROWSER_FAIL {label} {exc}", flush=True)
+        if context is None:
+            raise SystemExit(
+                "No usable Chromium/Chrome/Edge. "
+                "Install one, or run: python -m playwright install chromium. "
+                f"last={last_exc}"
+            )
         page = context.pages[0] if context.pages else context.new_page()
         page.goto(WEBVPN_HOME, wait_until="domcontentloaded", timeout=60000)
         wait_for_login(context, page, args.timeout)
